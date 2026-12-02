@@ -191,6 +191,15 @@ const norm = t => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ
 const num = t => { t = String(t ?? "").trim().replace(/[$\s]/g, ""); if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, "").replace(",", "."); else t = t.replace(",", "."); const n = parseFloat(t); return isFinite(n) ? n : NaN; };
 const hoyISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const fmtFecha = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "";
+const textoDias = n => n == null || isNaN(n) ? "—" : n <= 0 ? "hoy" : n === 1 ? "1 día" : n + " días";
+// tiempo desde que se emitió (factura o venta): corre día a día mientras haya saldo; si ya está saldada, en cuántos días se terminó de pagar
+function antiguedad(doc, saldo) {
+  if (saldo > 0.005) return {txt: "Hace " + textoDias(diasEntre(hoyISO(), doc.fecha)), abierta: true, dias: diasEntre(hoyISO(), doc.fecha)};
+  const ps = (doc.pagos || []).map(p => p.fecha).filter(Boolean).sort();
+  if (!ps.length) return {txt: "", abierta: false, dias: 0};
+  const n = diasEntre(ps[ps.length - 1], doc.fecha);
+  return {txt: n <= 0 ? "Al contado" : "Saldada en " + n + " d", abierta: false, dias: n};
+}
 const diasEntre = (a, b) => Math.round((Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 864e5);
 const r2 = x => Math.round(x * 100) / 100;
 const LS = {
@@ -463,6 +472,26 @@ const estadoVenta = v => saldoVenta(v) <= 0.005 ? "Cobrada" : totalCobrado(v) > 
 const nombreCli = v => (v.cliente || "").trim() || "Mostrador (sin cliente)";
 const totalPagado = f => (f.pagos || []).reduce((a, p) => a + p.monto, 0);
 const saldoFac = f => r2(f.total - totalPagado(f));
+// unidad en que se muestra el stock de cada insumo (la elige la app de la PC; si no, kg o unidad según las recetas)
+let _udef = null, _udefKey = null;
+function unidDef(d) {
+  if (_udefKey === d.recetas && _udef) return _udef;
+  const nn = t => norm(t).replace(/\s+/g, " ").trim(), por = {}, cortos = {};
+  for (const i of d.insumos || []) { por[nn(i.nombre)] = i.nombre; (cortos[nn(i.nombre.replace(/\s*\(.*?\)\s*$/, ""))] ||= []).push(i.nombre); }
+  for (const k in cortos) if (cortos[k].length === 1 && !(k in por)) por[k] = cortos[k][0];
+  const cu = {};
+  for (const r of d.recetas || []) for (const f of r.filas) {
+    const n = por[nn(f.n)]; if (!n) continue;
+    const c = cu[n] ||= [0, 0, 0];
+    c[/^unidad/i.test(f.u || "") ? 0 : 1]++;
+    if (!(f.c >= 1 && Math.abs(f.c - Math.round(f.c)) < 1e-9)) c[2]++;
+  }
+  _udef = {}; _udefKey = d.recetas;
+  for (const n in cu) if (cu[n][0] > cu[n][1] || cu[n][2] === 0) _udef[n] = "unidad";
+  return _udef;
+}
+function unidStock(d, n) { const x = (d.stock.unidades || {})[n]; if (x && x.f > 0) return [x.u || "kg", x.f]; return [unidDef(d)[n] || "kg", 1]; }
+function txtStock(d, n, base) { const [u, f] = unidStock(d, n); return cant(base / f) + " " + u; }
 function stockActual(st) { const o = {}; for (const mv of st.movs) o[mv.insumo] = (o[mv.insumo] || 0) + mv.cant; return o; }
 function estadoStock(n, act, min, tiene) {
   if (!tiene && !(n in min)) return "—"; const s = act[n] || 0;
@@ -517,7 +546,7 @@ function alertas() {
   const act = stockActual(d.stock);
   for (const i of d.insumos) {
     const e = estadoStock(i.nombre, act, d.stock.minimos, i.nombre in act);
-    if (e === "Bajo" || e === "Negativo") { const mn = d.stock.minimos[i.nombre]; out.push({o: 1e6, tipo: "Reponer", urg: true, t: `${i.nombre}: quedan ${cant(act[i.nombre] || 0)}` + (mn != null ? ` (mínimo ${cant(mn)})` : ""), c: e === "Bajo" ? "Stock bajo" : "Stock negativo"}); }
+    if (e === "Bajo" || e === "Negativo") { const mn = d.stock.minimos[i.nombre]; out.push({o: 1e6, tipo: "Reponer", urg: true, t: `${i.nombre}: quedan ${txtStock(d, i.nombre, act[i.nombre] || 0)}` + (mn != null ? ` (mínimo ${txtStock(d, i.nombre, mn)})` : ""), c: e === "Bajo" ? "Stock bajo" : "Stock negativo"}); }
   }
   for (const p of proximasFechas(hoy)) {
     if (p.dias > AVISO_FECHA_DIAS) break;
@@ -686,7 +715,7 @@ function vVentas() {
 }
 function cardVenta(v) {
   const e = estadoVenta(v);
-  return `<div class="card fila" data-v="${v.id}" style="cursor:pointer"><div class="g"><div class="t1">${esc(nombreCli(v))}</div><div class="t2">${fmtFecha(v.fecha)} · ${v.lineas.length} producto(s)${v.origen === "celular" ? " · 📱" : ""}</div></div><div style="text-align:right"><div class="monto">${money(v.total)}</div><span class="badge ${e === "Cobrada" ? "ok" : e === "Parcial" ? "med" : "mal"}">${e}</span></div></div>`;
+  return `<div class="card fila" data-v="${v.id}" style="cursor:pointer"><div class="g"><div class="t1">${esc(nombreCli(v))}</div><div class="t2">${fmtFecha(v.fecha)} · ${v.lineas.length} producto(s)${v.origen === "celular" ? " · 📱" : ""}</div>${(() => { const a = antiguedad(v, saldoVenta(v)); return a.txt ? `<div class="t2 ${a.abierta && a.dias > 30 ? "rojo" : ""}">${a.txt}</div>` : ""; })()}</div><div style="text-align:right"><div class="monto">${money(v.total)}</div><span class="badge ${e === "Cobrada" ? "ok" : e === "Parcial" ? "med" : "mal"}">${e}</span></div></div>`;
 }
 function abrirVenta(id) {
   const v = S.data.ventas.ventas.find(x => x.id === id); if (!v) return;
@@ -833,7 +862,7 @@ const claseEst = e => e === "Pagada" ? "ok" : e === "Parcial" ? "med" : "mal";
 function cardFactura(f, hoy) {
   const e = estadoFac(f), venc = f.vence && saldoFac(f) > 0.005 ? diasEntre(f.vence, hoy) : null;
   const vtxt = f.vence ? "Vence " + fmtFecha(f.vence) : "Sin vencimiento";
-  return `<div class="card fila" data-f="${f.id}" style="cursor:pointer"><div class="g"><div class="t1">${esc(provNombre(f.proveedor))}</div><div class="t2">${esc(f.numero || "s/n")} · ${fmtFecha(f.fecha)}</div><div class="t2 ${venc !== null && venc < 0 ? "rojo" : ""}">${vtxt}${venc !== null && venc < 0 ? " · vencida" : ""}</div></div><div style="text-align:right"><div class="monto">${money(f.total)}</div>${e === "Parcial" ? `<div class="t2">Saldo ${money(saldoFac(f))}</div>` : ""}<span class="badge ${claseEst(e)}">${e}</span></div></div>`;
+  return `<div class="card fila" data-f="${f.id}" style="cursor:pointer"><div class="g"><div class="t1">${esc(provNombre(f.proveedor))}</div><div class="t2">${esc(f.numero || "s/n")} · ${fmtFecha(f.fecha)}</div>${(() => { const a = antiguedad(f, saldoFac(f)); return a.txt ? `<div class="t2">${a.txt.replace("Hace ", "Emitida hace ")}</div>` : ""; })()}<div class="t2 ${venc !== null && venc < 0 ? "rojo" : ""}">${vtxt}${venc !== null && venc < 0 ? " · vencida" : ""}</div></div><div style="text-align:right"><div class="monto">${money(f.total)}</div>${e === "Parcial" ? `<div class="t2">Saldo ${money(saldoFac(f))}</div>` : ""}<span class="badge ${claseEst(e)}">${e}</span></div></div>`;
 }
 function vCompras() {
   const c = S.data.compras, hoy = hoyISO(), fs = c.facturas || [];
@@ -924,7 +953,7 @@ function vConsultar() {
     h += `<div class="t2" style="margin:0 4px 8px">${nCon} con stock cargado · valor del stock <b>${m0(valor)}</b>${nBajo ? ` · <span class="rojo"><b>${nBajo}</b> bajo mínimo</span>` : ""}</div>`;
     let l = todos.filter(x => (!qn || norm(x.n).includes(qn)) && (fl === "todos" || (fl === "con" && x.s !== undefined) || (fl === "bajo" && (x.e === "Bajo" || x.e === "Negativo"))));
     const ord = {Negativo: 0, Bajo: 1}; if (fl === "bajo") l.sort((a, b) => (ord[a.e] ?? 2) - (ord[b.e] ?? 2) || norm(a.n).localeCompare(norm(b.n)));
-    h += l.length ? l.slice(0, 250).map(x => `<div class="card fila"><div class="g"><div class="t1">${esc(x.n)}</div><div class="t2">${money(x.p)}${x.s !== undefined ? " · " + (x.mn != null ? "Mínimo " + cant(x.mn) : "Sin mínimo") : ""}</div></div>${x.s !== undefined ? `<div style="text-align:right"><div class="monto">${cant(x.s)}</div>${x.e !== "—" ? `<span class="badge ${x.e === "OK" ? "ok" : "mal"}">${x.e}</span>` : ""}</div>` : `<div class="t2">Sin stock cargado</div>`}</div>`).join("") : `<div class="vacio">${fl === "bajo" ? "Ningún insumo está bajo el mínimo" : "Sin resultados"}</div>`;
+    h += l.length ? l.slice(0, 250).map(x => `<div class="card fila"><div class="g"><div class="t1">${esc(x.n)}</div><div class="t2">${money(x.p)}${x.s !== undefined ? " · " + (x.mn != null ? "Mínimo " + txtStock(d, x.n, x.mn) : "Sin mínimo") : ""}</div></div>${x.s !== undefined ? `<div style="text-align:right"><div class="monto">${txtStock(d, x.n, x.s)}</div>${x.e !== "—" ? `<span class="badge ${x.e === "OK" ? "ok" : "mal"}">${x.e}</span>` : ""}</div>` : `<div class="t2">Sin stock cargado</div>`}</div>`).join("") : `<div class="vacio">${fl === "bajo" ? "Ningún insumo está bajo el mínimo" : "Sin resultados"}</div>`;
   }
   return h;
 }
@@ -950,7 +979,7 @@ function abrirAjustes() {
   <div class="t2" style="margin-top:6px">Dónde está en tu Drive (el que lee esta app)</div><div class="t1" style="font-size:13px;overflow-wrap:anywhere" id="rutaDrv">Buscando…</div>
   <div class="t2" style="margin-top:6px">Excel en Drive: última vez que cambió</div><div class="t1" style="font-size:13px">${S.data && S.data.xlsxMod ? esc(new Date(S.data.xlsxMod).toLocaleString("es-AR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})) : "—"}</div>
   <div class="t2" style="margin-top:6px">Pantalla</div><div class="t1" style="font-size:13px">${innerWidth}×${innerHeight} · ${document.documentElement.classList.contains("lado") ? "horizontal (menú a la izquierda)" : innerWidth > innerHeight ? "horizontal" : "vertical"}</div>
-  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">19 · comprobante de venta para ver y compartir (06/11)</div>
+  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">21 · días desde la emisión de facturas y ventas (02/12)</div>
   <div class="t2" style="margin-top:6px">Client ID cargado</div><div class="t1" style="font-size:13px">${esc(verId(S.cfg.clientId))}</div>
   <div class="t2" style="margin-top:6px">Última actualización de datos</div><div class="t1">${S.data ? new Date(S.data.cuando).toLocaleString("es-AR") : "—"}</div></div>
   <label>Client ID de Google</label><input id="acid" value="${esc(S.cfg.clientId)}" autocapitalize="off"><label>Nombre del Excel</label><input id="aex" value="${esc(S.cfg.excel)}" autocapitalize="off">
