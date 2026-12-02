@@ -586,8 +586,8 @@ function pintar() {
   if (S.error === "SESION") h += `<div class="aviso">Tu sesión de Google venció, pero podés seguir viendo los últimos datos.<div style="height:10px"></div><button class="b full" onclick="reconectar()">Reconectar con Google</button></div>`;
   else if (S.error) h += `<div class="aviso">${esc(S.error)}</div>`;
   if (S.offline) h += `<div class="aviso">Sin conexión: ves los últimos datos guardados. Para registrar ventas hace falta internet.</div>`;
-  h += ({inicio: vInicio, vender: vVender, ventas: vVentas, compras: vCompras, recetas: vRecetas, mas: vMas, clientes: vClientes, consultar: vConsultar, estadisticas: vEstadisticas, fechas: vFechas})[S.vista]();
-  if (["clientes", "consultar", "estadisticas", "fechas"].includes(S.vista)) h = `<button class="b sec" data-go="mas" style="margin-bottom:6px">‹ Más</button>` + h;
+  h += ({inicio: vInicio, vender: vVender, ventas: vVentas, compras: vCompras, recetas: vRecetas, mas: vMas, antiguedad: vAntiguedad, clientes: vClientes, consultar: vConsultar, estadisticas: vEstadisticas, fechas: vFechas})[S.vista]();
+  if (["clientes", "consultar", "estadisticas", "fechas", "antiguedad"].includes(S.vista)) h = `<button class="b sec" data-go="mas" style="margin-bottom:6px">‹ Más</button>` + h;
   v.innerHTML = h;
   if (S.vista === "vender" && S.cart.length) cw.innerHTML = `<button id="cart" onclick="abrirCarrito()"><span>Cobrar · ${S.cart.reduce((a, l) => a + l.q, 0) ? cant(S.cart.reduce((a, l) => a + l.q, 0)) : 0} producto(s)</span><span style="flex:1"></span><span>${money(totalCarrito().total)} ›</span></button>`;
 }
@@ -725,9 +725,10 @@ function abrirVenta(id) {
   <hr style="border:0;border-top:1px solid var(--borde)"><div class="fila"><div class="g">Total</div><div class="monto">${money(v.total)}</div></div>
   <div class="t2">IVA ${money(v.iva)} · Costo ${money(v.costo)} · Ganancia <span class="verde">${money(v.gan)}</span></div>
   ${"pagos" in v ? `<div class="t2">Cobrado ${money(totalCobrado(v))} · Saldo ${money(sd)}</div>` : ""}${v.nota ? `<div class="t2">Nota: ${esc(v.nota)}</div>` : ""}</div>
-  ${(v.pagos || []).length ? `<h3>Cobros</h3>` + v.pagos.map(p => `<div class="fila" style="padding:3px 0"><div class="g">${fmtFecha(p.fecha)} ${p.nota ? "· " + esc(p.nota) : ""}</div><div class="monto">${money(p.monto)}</div></div>`).join("") : ""}
+  ${(v.pagos || []).length ? `<h3>Cobros</h3>` + v.pagos.map((p, i) => `<div class="fila" style="padding:3px 0"><div class="g">${fmtFecha(p.fecha)} ${p.nota ? "· " + esc(p.nota) : ""}</div><div class="monto">${money(p.monto)}</div><button class="b sec" data-qc="${i}" aria-label="Quitar cobro" style="padding:2px 10px;margin-left:8px">✕</button></div>`).join("") : ""}
   ${sd > 0.005 ? `<label>Cobrar ahora</label><input id="cm" inputmode="decimal" value="${m(sd)}"><label>Fecha</label><input id="cf" type="date" value="${hoyISO()}"><label>Nota (opcional)</label><input id="cn"><div style="height:12px"></div><button class="b full" id="cg">Registrar cobro</button><div style="height:8px"></div>` : ""}
   <button class="b full" id="cv">Ver comprobante / compartir</button><div style="height:8px"></div>
+  <button class="b sec full" id="cx">Editar venta</button><div style="height:8px"></div>
   <button class="b peli full" id="ce">Eliminar venta</button><div style="height:8px"></div><button class="b sec full" onclick="cerrarSheet()">Cerrar</button>`);
   if (sd > 0.005) $("#cg").onclick = async () => {
     const monto = num($("#cm").value), fecha = $("#cf").value;
@@ -739,9 +740,54 @@ function abrirVenta(id) {
     catch (er) { b.disabled = false; b.textContent = "Registrar cobro"; errorEscritura(er); }
   };
   $("#cv").onclick = () => verComprobante(id);
+  $("#cx").onclick = () => editarVenta(id);
+  $("#sheetIn").querySelectorAll("[data-qc]").forEach(b => b.onclick = async () => {
+    const p = v.pagos[+b.dataset.qc]; if (!p) return;
+    if (!confirm(`¿Quitar el cobro del ${fmtFecha(p.fecha)} por ${money(p.monto)}?\nLa venta vuelve a tener ese saldo a cobrar.`)) return;
+    try {
+      await mutarVentas(base => { const x = base.ventas.find(y => y.id === id); if (!x) throw new Error("Esa venta ya no existe (se borró desde otro dispositivo)."); const k = (x.pagos || []).findIndex(q => q.fecha === p.fecha && r2(q.monto) === r2(p.monto) && (q.nota || "") === (p.nota || "")); if (k < 0) throw new Error("Ese cobro ya no está (se cambió desde otro dispositivo)."); x.pagos.splice(k, 1); });
+      cerrarSheet(); pintar(); toast("Cobro quitado");
+    } catch (er) { errorEscritura(er); }
+  });
   $("#ce").onclick = async () => {
     if (!confirm(`¿Eliminar la venta del ${fmtFecha(v.fecha)} por ${money(v.total)}?`)) return;
     try { await mutarVentas(base => { base.ventas = base.ventas.filter(y => y.id !== id); }); cerrarSheet(); pintar(); toast("Venta eliminada"); } catch (er) { errorEscritura(er); }
+  };
+}
+
+// ---------- editar una venta ya registrada ----------
+function editarVenta(id) {
+  const v = S.data.ventas.ventas.find(x => x.id === id); if (!v) return;
+  abrirSheet(`<h2>Editar venta</h2><div class="t2">N° ${String(v.id).padStart(5, "0")} · cambiá lo que necesites. Con cantidad 0 se quita el producto.</div>
+  <label>Cliente</label><input id="ec" value="${esc(v.cliente || "")}" autocomplete="off"><label>Fecha</label><input id="ef" type="date" value="${v.fecha}"><label>Nota</label><input id="en" value="${esc(v.nota || "")}">
+  <h3>Productos</h3>` + v.lineas.map((l, i) => `<div class="fila" style="padding:4px 0"><div class="g t1">${esc(l.nombre)}<div class="t2">${money(l.total_u)} c/u</div></div><input data-eq="${i}" inputmode="decimal" value="${cant(l.q)}" style="width:90px;text-align:right"></div>`).join("") + `
+  <div class="fila" style="margin-top:10px"><div class="g">Nuevo total</div><div class="monto" id="et"></div></div><div class="t2" id="es"></div><div style="height:12px"></div>
+  <button class="b full" id="eg">Guardar cambios</button><div style="height:8px"></div><button class="b sec full" id="ex">Cancelar</button>`);
+  const autoCobro = "pagos" in v && saldoVenta(v) <= 0.005 && v.pagos.length === 1 && (v.pagos[0].nota || "") === "Cobro total";   // cobrada de una vez: sigue cobrada al cambiar el total
+  const qs = () => [...$("#sheetIn").querySelectorAll("[data-eq]")].map(i => num(i.value));
+  const calc = () => { let t = 0; qs().forEach((q, i) => { if (q > 0) t += q * v.lineas[i].total_u; }); t = r2(t); const cb = autoCobro ? t : totalCobrado(v); $("#et").textContent = money(t); $("#es").textContent = "pagos" in v ? (t < cb - 0.005 ? "⚠ Ya cobraste " + money(cb) + ": quitá un cobro antes." : `Cobrado ${money(cb)} · saldo ${money(Math.max(0, t - cb))}`) : ""; return t; };
+  $("#sheetIn").querySelectorAll("[data-eq]").forEach(i => i.oninput = calc); calc();
+  $("#ex").onclick = () => abrirVenta(id);
+  $("#eg").onclick = async () => {
+    const q = qs(), fecha = $("#ef").value, cliente = $("#ec").value.trim();
+    if (q.some(x => isNaN(x) || x < 0)) return toast("Revisá las cantidades");
+    if (!q.some(x => x > 0)) return toast("Quedó sin productos: usá «Eliminar venta»");
+    if (!fecha) return toast("Elegí la fecha");
+    const total = calc(); if ("pagos" in v && !autoCobro && total < totalCobrado(v) - 0.005) return toast("El nuevo total es menor a lo ya cobrado: quitá un cobro primero");
+    if (!cliente && "pagos" in v && !autoCobro && total - totalCobrado(v) > 0.005) return toast("Una venta con saldo necesita el cliente");
+    const b = $("#eg"); b.disabled = true; b.textContent = "Guardando…";
+    try {
+      await mutarVentas(base => {
+        const x = base.ventas.find(y => y.id === id); if (!x) throw new Error("Esa venta ya no existe (se borró desde otro dispositivo).");
+        const totalViejo = x.total, pagadaTotal = "pagos" in x && saldoVenta(x) <= 0.005 && x.pagos.length === 1 && (x.pagos[0].nota || "") === "Cobro total";
+        x.lineas = x.lineas.map((l, i) => ({...l, q: q[i] || 0})).filter(l => l.q > 0);
+        let bs = 0, iv = 0, co = 0; for (const l of x.lineas) { bs += l.base_u * l.q; iv += l.iva_u * l.q; co += l.costo_u * l.q; }
+        x.base = r2(bs); x.iva = r2(iv); x.total = r2(bs + iv); x.costo = r2(co); x.gan = r2(bs - co);
+        x.cliente = cliente; x.fecha = fecha; x.nota = $("#en").value.trim(); x.editada = hoyISO();
+        if (pagadaTotal && Math.abs(x.total - totalViejo) > 0.005) { x.pagos[0].monto = x.total; x.pagos[0].fecha = fecha; }
+      });
+      cerrarSheet(); pintar(); toast("Venta modificada");
+    } catch (er) { b.disabled = false; b.textContent = "Guardar cambios"; errorEscritura(er); }
   };
 }
 
@@ -852,7 +898,7 @@ function abrirReceta(clave, mult = 1) {
 
 function vMas() {
   const it = (ic, t, sub, go) => `<div class="card fila" data-go="${go}" style="cursor:pointer"><div style="font-size:26px">${ic}</div><div class="g"><div class="t1">${t}</div><div class="t2">${sub}</div></div><div class="suave">›</div></div>`;
-  return `<h2>Más</h2>` + it("👥", "Clientes", "Quién te debe y sus ventas", "clientes") + it("📊", "Estadísticas", "Qué se vende más, qué mes, cómo varían los precios", "estadisticas") + it("📅", "Fechas de venta", "Navidad, Pascuas, San Valentín y más: te aviso 1 mes antes", "fechas") + it("🔎", "Consultar", "Precios de productos, insumos y stock", "consultar") + it("⚙", "Ajustes", "Cuenta de Google y nombre del Excel", "ajustes");
+  return `<h2>Más</h2>` + it("👥", "Clientes", "Quién te debe y sus ventas", "clientes") + it("⏳", "Antigüedad de deudas", "Lo que te deben y lo que debés, según hace cuánto", "antiguedad") + it("📊", "Estadísticas", "Qué se vende más, qué mes, cómo varían los precios", "estadisticas") + it("📅", "Fechas de venta", "Navidad, Pascuas, San Valentín y más: te aviso 1 mes antes", "fechas") + it("🔎", "Consultar", "Precios de productos, insumos y stock", "consultar") + it("⚙", "Ajustes", "Cuenta de Google y nombre del Excel", "ajustes");
 }
 
 /* ----- compras ----- */
@@ -925,6 +971,16 @@ function abrirFactura(id) {
   };
 }
 
+function vAntiguedad() {
+  const hoy = hoyISO(), T = ["0 a 30 días", "31 a 60 días", "Más de 60 días"], idx = n => n <= 30 ? 0 : n <= 60 ? 1 : 2;
+  const cob = T.map(() => ({m: 0, n: 0})), pag = T.map(() => ({m: 0, n: 0})), ab = [];
+  for (const v of S.data.ventas.ventas) { const sd = saldoVenta(v); if (sd > 0.005) { const n = Math.max(0, diasEntre(hoy, v.fecha)); cob[idx(n)].m += sd; cob[idx(n)].n++; ab.push({t: "Te debe", q: nombreCli(v), n, sd, k: "v", id: v.id}); } }
+  for (const f of S.data.compras.facturas) { const sd = saldoFac(f); if (sd > 0.005) { const n = Math.max(0, diasEntre(hoy, f.fecha)); pag[idx(n)].m += sd; pag[idx(n)].n++; ab.push({t: "Debés", q: provNombre(f.proveedor), n, sd, k: "f", id: f.id}); } }
+  ab.sort((a, b) => b.n - a.n || b.sd - a.sd);
+  const bloque = (tit, arr) => `<div class="card"><div class="t1">${tit}</div>` + arr.map((x, i) => `<div class="fila" style="padding:4px 0"><div class="g t2">${T[i]} · ${x.n}</div><div class="monto ${i === 2 && x.n ? "rojo" : ""}">${money(x.m)}</div></div>`).join("") + `<hr style="border:0;border-top:1px solid var(--borde)"><div class="fila"><div class="g">Total</div><div class="monto">${money(arr.reduce((a, x) => a + x.m, 0))}</div></div></div>`;
+  return `<h2>Antigüedad de deudas</h2>` + bloque("Te deben (desde la venta)", cob) + bloque("Debés (desde la factura)", pag) + `<h3>Los más viejos</h3>` +
+    (ab.length ? ab.slice(0, 40).map(x => `<div class="card fila" data-${x.k}="${x.id}" style="cursor:pointer"><div class="g"><div class="t1">${esc(x.q)}</div><div class="t2">${x.t} · hace ${textoDias(x.n)}</div></div><div class="monto ${x.n > 60 ? "rojo" : ""}">${money(x.sd)}</div></div>`).join("") : `<div class="vacio">No hay deudas pendientes ✔</div>`);
+}
 function vClientes() {
   const por = {};
   for (const v of S.data.ventas.ventas) { const n = nombreCli(v), c = por[n] ||= {n, total: 0, saldo: 0, cant: 0}; c.total += v.total; c.saldo += Math.max(0, saldoVenta(v)); c.cant++; }
@@ -979,7 +1035,7 @@ function abrirAjustes() {
   <div class="t2" style="margin-top:6px">Dónde está en tu Drive (el que lee esta app)</div><div class="t1" style="font-size:13px;overflow-wrap:anywhere" id="rutaDrv">Buscando…</div>
   <div class="t2" style="margin-top:6px">Excel en Drive: última vez que cambió</div><div class="t1" style="font-size:13px">${S.data && S.data.xlsxMod ? esc(new Date(S.data.xlsxMod).toLocaleString("es-AR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})) : "—"}</div>
   <div class="t2" style="margin-top:6px">Pantalla</div><div class="t1" style="font-size:13px">${innerWidth}×${innerHeight} · ${document.documentElement.classList.contains("lado") ? "horizontal (menú a la izquierda)" : innerWidth > innerHeight ? "horizontal" : "vertical"}</div>
-  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">21 · días desde la emisión de facturas y ventas (02/12)</div>
+  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">22 · editar ventas, antigüedad de deudas (02/12)</div>
   <div class="t2" style="margin-top:6px">Client ID cargado</div><div class="t1" style="font-size:13px">${esc(verId(S.cfg.clientId))}</div>
   <div class="t2" style="margin-top:6px">Última actualización de datos</div><div class="t1">${S.data ? new Date(S.data.cuando).toLocaleString("es-AR") : "—"}</div></div>
   <label>Client ID de Google</label><input id="acid" value="${esc(S.cfg.clientId)}" autocapitalize="off"><label>Nombre del Excel</label><input id="aex" value="${esc(S.cfg.excel)}" autocapitalize="off">
