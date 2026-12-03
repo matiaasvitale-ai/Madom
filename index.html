@@ -200,6 +200,7 @@ function antiguedad(doc, saldo) {
   const n = diasEntre(ps[ps.length - 1], doc.fecha);
   return {txt: n <= 0 ? "Al contado" : "Saldada en " + n + " d", abierta: false, dias: n};
 }
+const addDias = (f, n) => new Date(Date.parse(f + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const diasEntre = (a, b) => Math.round((Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 864e5);
 const r2 = x => Math.round(x * 100) / 100;
 const LS = {
@@ -586,8 +587,8 @@ function pintar() {
   if (S.error === "SESION") h += `<div class="aviso">Tu sesión de Google venció, pero podés seguir viendo los últimos datos.<div style="height:10px"></div><button class="b full" onclick="reconectar()">Reconectar con Google</button></div>`;
   else if (S.error) h += `<div class="aviso">${esc(S.error)}</div>`;
   if (S.offline) h += `<div class="aviso">Sin conexión: ves los últimos datos guardados. Para registrar ventas hace falta internet.</div>`;
-  h += ({inicio: vInicio, vender: vVender, ventas: vVentas, compras: vCompras, recetas: vRecetas, mas: vMas, antiguedad: vAntiguedad, clientes: vClientes, consultar: vConsultar, estadisticas: vEstadisticas, fechas: vFechas})[S.vista]();
-  if (["clientes", "consultar", "estadisticas", "fechas", "antiguedad"].includes(S.vista)) h = `<button class="b sec" data-go="mas" style="margin-bottom:6px">‹ Más</button>` + h;
+  h += ({inicio: vInicio, vender: vVender, ventas: vVentas, compras: vCompras, recetas: vRecetas, mas: vMas, antiguedad: vAntiguedad, comprar: vComprar, margenes: vMargenes, clientes: vClientes, consultar: vConsultar, estadisticas: vEstadisticas, fechas: vFechas})[S.vista]();
+  if (["clientes", "consultar", "estadisticas", "fechas", "antiguedad", "comprar", "margenes"].includes(S.vista)) h = `<button class="b sec" data-go="mas" style="margin-bottom:6px">‹ Más</button>` + h;
   v.innerHTML = h;
   if (S.vista === "vender" && S.cart.length) cw.innerHTML = `<button id="cart" onclick="abrirCarrito()"><span>Cobrar · ${S.cart.reduce((a, l) => a + l.q, 0) ? cant(S.cart.reduce((a, l) => a + l.q, 0)) : 0} producto(s)</span><span style="flex:1"></span><span>${money(totalCarrito().total)} ›</span></button>`;
 }
@@ -898,7 +899,7 @@ function abrirReceta(clave, mult = 1) {
 
 function vMas() {
   const it = (ic, t, sub, go) => `<div class="card fila" data-go="${go}" style="cursor:pointer"><div style="font-size:26px">${ic}</div><div class="g"><div class="t1">${t}</div><div class="t2">${sub}</div></div><div class="suave">›</div></div>`;
-  return `<h2>Más</h2>` + it("👥", "Clientes", "Quién te debe y sus ventas", "clientes") + it("⏳", "Antigüedad de deudas", "Lo que te deben y lo que debés, según hace cuánto", "antiguedad") + it("📊", "Estadísticas", "Qué se vende más, qué mes, cómo varían los precios", "estadisticas") + it("📅", "Fechas de venta", "Navidad, Pascuas, San Valentín y más: te aviso 1 mes antes", "fechas") + it("🔎", "Consultar", "Precios de productos, insumos y stock", "consultar") + it("⚙", "Ajustes", "Cuenta de Google y nombre del Excel", "ajustes");
+  return `<h2>Más</h2>` + it("👥", "Clientes", "Quién te debe y sus ventas", "clientes") + it("🛒", "Qué comprar", "Insumos con stock bajo, con cuánto pedir y a quién", "comprar") + it("💹", "Márgenes de productos", "Qué conviene revisar de precio", "margenes") + it("⏳", "Antigüedad de deudas", "Lo que te deben y lo que debés, según hace cuánto", "antiguedad") + it("📊", "Estadísticas", "Qué se vende más, qué mes, cómo varían los precios", "estadisticas") + it("📅", "Fechas de venta", "Navidad, Pascuas, San Valentín y más: te aviso 1 mes antes", "fechas") + it("🔎", "Consultar", "Precios de productos, insumos y stock", "consultar") + it("⚙", "Ajustes", "Cuenta de Google y nombre del Excel", "ajustes");
 }
 
 /* ----- compras ----- */
@@ -971,6 +972,59 @@ function abrirFactura(id) {
   };
 }
 
+// ---------- qué comprar ----------
+function consumoMensual(st, hoy, dias = 90) {
+  const desde = addDias(hoy, -dias); let primero = null; const tot = {};
+  for (const mv of st.movs || []) if (mv.cant < 0 && /^(Venta|Producción)/.test(mv.motivo || "") && mv.fecha >= desde) { tot[mv.insumo] = (tot[mv.insumo] || 0) - mv.cant; if (primero == null || mv.fecha < primero) primero = mv.fecha; }
+  if (primero == null) return {};
+  const span = Math.max(30, Math.min(dias, diasEntre(hoy, primero))), o = {}; for (const k in tot) o[k] = tot[k] * 30 / span; return o;
+}
+function provHabitual(d, ins) {
+  let mejor = null;
+  for (const f of d.compras.facturas || []) if ((f.items || []).some(i => i.insumo === ins)) { const k = (f.fecha || "") + "|" + String(f.id).padStart(8, "0"); if (!mejor || k > mejor[0]) mejor = [k, provNombre(f.proveedor)]; }
+  return mejor && mejor[1] !== "—" ? mejor[1] : "";
+}
+function listaCompras() {
+  const d = S.data, act = stockActual(d.stock), mins = d.stock.minimos || {}, mens = consumoMensual(d.stock, hoyISO()), out = [];
+  for (const i of d.insumos) {
+    const e = estadoStock(i.nombre, act, mins, i.nombre in act); if (e !== "Bajo" && e !== "Negativo") continue;
+    const st = act[i.nombre] || 0, mn = mins[i.nombre] || 0, me = mens[i.nombre] || 0; let sug = Math.max(mn + me - st, mn - st, 0);
+    sug = unidStock(d, i.nombre)[0] === "unidad" || sug >= 10 ? Math.ceil(sug) : Math.ceil(sug * 10 - 1e-9) / 10; if (sug <= 0) continue;
+    out.push({n: i.nombre, st, mn, sug, prov: provHabitual(d, i.nombre) || "Sin proveedor", costo: sug * (i.precio || 0)});
+  }
+  return out.sort((a, b) => (a.prov === "Sin proveedor") - (b.prov === "Sin proveedor") || a.prov.localeCompare(b.prov) || a.n.localeCompare(b.n));
+}
+function textoPedido(fs, prov) {
+  const g = {}; for (const f of fs) if (!prov || f.prov === prov) (g[f.prov] ||= []).push(f);
+  const h = new Date(); return [`*Pedido MADOM* · ${fmtFecha(hoyISO())}`].concat(...Object.entries(g).map(([p, a]) => ["", `*${p}*`, ...a.map(f => `• ${f.n}: ${txtStock(S.data, f.n, f.sug)}`)])).join("\n");
+}
+function compartirTexto(txt) {
+  if (navigator.share) navigator.share({text: txt}).catch(e => { if (e && e.name !== "AbortError") window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank"); });
+  else window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank");
+}
+function vComprar() {
+  const fs = listaCompras(), tot = fs.reduce((a, f) => a + f.costo, 0), g = {};
+  for (const f of fs) (g[f.prov] ||= []).push(f);
+  return `<h2>Qué comprar</h2><div class="t2">Insumos con stock bajo o negativo. Se sugiere pedir lo que falta para el mínimo más un mes de uso.</div>` +
+    (fs.length ? Object.entries(g).map(([p, a]) => `<div class="card"><div class="fila"><div class="g t1">${esc(p)}</div><button class="b sec" data-pedido="${esc(p)}" style="padding:6px 12px">Enviar</button></div>` + a.map(f => `<div class="fila" style="padding:4px 0"><div class="g">${esc(f.n)}<div class="t2">Hay ${txtStock(S.data, f.n, f.st)} · mínimo ${txtStock(S.data, f.n, f.mn)}</div></div><div class="monto">${txtStock(S.data, f.n, f.sug)}</div></div>`).join("") + `</div>`).join("") +
+      `<div class="fila" style="margin:8px 0"><div class="g">Costo aproximado</div><div class="monto">${money(tot)}</div></div><button class="b full" data-pedido="">Enviar todo el pedido</button>` : `<div class="vacio">Todo al día: no hay nada para comprar ✔</div>`);
+}
+// ---------- márgenes ----------
+function vMargenes() {
+  const d = S.data, um = 0.30, ult = {};
+  for (const v of d.ventas.ventas) for (const l of v.lineas) { const k = v.fecha + "|" + String(v.id).padStart(8, "0"); if (!ult[l.nombre] || k > ult[l.nombre].k) ult[l.nombre] = {k, b: l.base_u || 0, c: l.costo_u || 0}; }
+  const fs = [];
+  for (const p of d.prods) {
+    if (!p.base) continue; const mh = (p.base - p.costo) / p.base, u = ult[p.nombre], mv = u && u.b ? (u.b - u.c) / u.b : null, subio = u && u.c ? p.costo / u.c - 1 : null, av = [];
+    if (mh < um) av.push("Margen bajo"); if (subio != null && subio > 0.05) av.push(`Costo +${Math.round(subio * 100)}% desde la última venta`);
+    const obj = Math.max(um, mv != null && mv < 0.95 ? mv : 0), sug = av.length && p.costo > 0 ? p.costo / (1 - obj) * (p.total / p.base) : null;
+    fs.push({n: p.nombre, precio: p.total, mh, mv, av: av.join(" · "), sug});
+  }
+  fs.sort((a, b) => (!a.av - !b.av) || a.mh - b.mh);
+  const pc = x => x == null ? "—" : Math.round(x * 100) + "%";
+  return `<h2>Márgenes de productos</h2><div class="t2">${fs.filter(f => f.av).length} de ${fs.length} para revisar (margen menor a 30% o costo que subió). El precio sugerido mantiene el margen de la última venta; no cambia tu Excel.</div>` +
+    fs.map(f => `<div class="card"><div class="fila"><div class="g t1">${esc(f.n)}</div><div class="monto">${money(f.precio)}</div></div><div class="t2">Margen hoy ${pc(f.mh)} · última venta ${pc(f.mv)}</div>` + (f.av ? `<div class="t2 rojo">${esc(f.av)}</div>` + (f.sug ? `<div class="t2">Precio sugerido: <b>${money(f.sug)}</b></div>` : "") : `<div class="t2" style="color:var(--verde,#3f7a46)">OK</div>`) + `</div>`).join("");
+}
 function vAntiguedad() {
   const hoy = hoyISO(), T = ["0 a 30 días", "31 a 60 días", "Más de 60 días"], idx = n => n <= 30 ? 0 : n <= 60 ? 1 : 2;
   const cob = T.map(() => ({m: 0, n: 0})), pag = T.map(() => ({m: 0, n: 0})), ab = [];
@@ -1035,7 +1089,7 @@ function abrirAjustes() {
   <div class="t2" style="margin-top:6px">Dónde está en tu Drive (el que lee esta app)</div><div class="t1" style="font-size:13px;overflow-wrap:anywhere" id="rutaDrv">Buscando…</div>
   <div class="t2" style="margin-top:6px">Excel en Drive: última vez que cambió</div><div class="t1" style="font-size:13px">${S.data && S.data.xlsxMod ? esc(new Date(S.data.xlsxMod).toLocaleString("es-AR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})) : "—"}</div>
   <div class="t2" style="margin-top:6px">Pantalla</div><div class="t1" style="font-size:13px">${innerWidth}×${innerHeight} · ${document.documentElement.classList.contains("lado") ? "horizontal (menú a la izquierda)" : innerWidth > innerHeight ? "horizontal" : "vertical"}</div>
-  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">22 · editar ventas, antigüedad de deudas (02/12)</div>
+  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">23 · qué comprar y márgenes (03/12)</div>
   <div class="t2" style="margin-top:6px">Client ID cargado</div><div class="t1" style="font-size:13px">${esc(verId(S.cfg.clientId))}</div>
   <div class="t2" style="margin-top:6px">Última actualización de datos</div><div class="t1">${S.data ? new Date(S.data.cuando).toLocaleString("es-AR") : "—"}</div></div>
   <label>Client ID de Google</label><input id="acid" value="${esc(S.cfg.clientId)}" autocapitalize="off"><label>Nombre del Excel</label><input id="aex" value="${esc(S.cfg.excel)}" autocapitalize="off">
@@ -1245,6 +1299,7 @@ document.addEventListener("click", e => {
   if (t.dataset.kf) { S.insFiltro = t.dataset.kf; return pintar(); }
   if (t.closest("#vista")) {
     const fila = e.target.closest("[data-p]"); if (fila) return agregarAlCarrito(fila.dataset.p);
+    const pd = e.target.closest("[data-pedido]"); if (pd) return compartirTexto(textoPedido(listaCompras(), pd.dataset.pedido));
     const cv = e.target.closest("[data-v]"); if (cv) return abrirVenta(+cv.dataset.v);
     const cc = e.target.closest("[data-c]"); if (cc) return abrirCliente(cc.dataset.c);
     const rc = e.target.closest("[data-r]"); if (rc) return abrirReceta(rc.dataset.r);
