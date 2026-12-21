@@ -408,6 +408,27 @@ async function ubicarArchivos(eleccion) {
   return true;
 }
 
+/* ---------- actualización automática de la app ----------
+   Mira cada tanto si hay una versión nueva publicada (sw.js) y, si la hay, borra lo guardado y se recarga sola. */
+const APP_V = "madom-v25";
+async function buscarActualizacion() {
+  try {
+    if (!navigator.onLine) return;
+    const r = await fetch("sw.js?t=" + Date.now(), {cache: "no-store"});
+    const m_ = (await r.text()).match(/VERSION\s*=\s*"([^"]+)"/);
+    if (!m_ || m_[1] === APP_V) return;
+    const k = "madom_recarga", n = JSON.parse(sessionStorage.getItem(k) || "[]").filter(t => Date.now() - t < 3600000);
+    if (n.length >= 3) return;                                   // evita recargas en bucle
+    sessionStorage.setItem(k, JSON.stringify([...n, Date.now()]));
+    toast("Actualizando la app…");
+    if ("caches" in window) for (const c of await caches.keys()) await caches.delete(c);
+    if (navigator.serviceWorker) for (const s of await navigator.serviceWorker.getRegistrations()) await s.unregister();
+    setTimeout(() => location.replace(location.pathname + "?u=" + Date.now()), 600);
+  } catch (e) {}
+}
+buscarActualizacion(); setInterval(buscarActualizacion, 300000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) buscarActualizacion(); });
+
 /* Drive puede cambiarle el identificador a un archivo cuando la PC lo guarda: se vuelven a buscar por nombre
    (el más reciente que no esté en la papelera) para no leer ni escribir en uno viejo. */
 async function refrescarIds() {
@@ -1121,7 +1142,7 @@ function abrirAjustes() {
   <div class="t2" style="margin-top:6px">Dónde está en tu Drive (el que lee esta app)</div><div class="t1" style="font-size:13px;overflow-wrap:anywhere" id="rutaDrv">Buscando…</div>
   <div class="t2" style="margin-top:6px">Excel en Drive: última vez que cambió</div><div class="t1" style="font-size:13px">${S.data && S.data.xlsxMod ? esc(new Date(S.data.xlsxMod).toLocaleString("es-AR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})) : "—"}</div>
   <div class="t2" style="margin-top:6px">Pantalla</div><div class="t1" style="font-size:13px">${innerWidth}×${innerHeight} · ${document.documentElement.classList.contains("lado") ? "horizontal (menú a la izquierda)" : innerWidth > innerHeight ? "horizontal" : "vertical"}</div>
-  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">24 · sincronización con Drive (21/12)</div>
+  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">${APP_V.replace("madom-v", "")} · se actualiza sola (21/12)</div>
   <div class="t2" style="margin-top:6px">Client ID cargado</div><div class="t1" style="font-size:13px">${esc(verId(S.cfg.clientId))}</div>
   <div class="t2" style="margin-top:6px">Última actualización de datos</div><div class="t1">${S.data ? new Date(S.data.cuando).toLocaleString("es-AR") : "—"}</div></div>
   <label>Client ID de Google</label><input id="acid" value="${esc(S.cfg.clientId)}" autocapitalize="off"><label>Nombre del Excel</label><input id="aex" value="${esc(S.cfg.excel)}" autocapitalize="off">
@@ -1348,7 +1369,7 @@ $("#vista").addEventListener("change", e => { if (e.target.id === "secSel") { S.
 $("#sheet").addEventListener("click", e => { if (e.target.id === "sheet") cerrarSheet(); });
 $("#bSync").onclick = () => sincronizar(true);
 $("#bAjustes").onclick = abrirAjustes;
-document.addEventListener("visibilitychange", () => { if (!document.hidden && S.cfg.clientId && S.data && Date.now() - (S.data.cuando || 0) > 60000 && !$("#sheet").classList.contains("on")) sincronizar(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.cfg.clientId && S.data && Date.now() - (S.data.cuando || 0) > 15000 && !$("#sheet").classList.contains("on")) sincronizar(); });
 window.addEventListener("online", () => sincronizar());
 function ajustarLado() { const lado = innerWidth > innerHeight && innerHeight <= 600; document.documentElement.classList.toggle("lado", lado); return lado; }
 try { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); } catch (e) {}
@@ -1360,7 +1381,7 @@ setInterval(() => {
   const a = document.activeElement;
   if ($("#sheet").classList.contains("on") || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   const y = scrollY; sincronizar().then(() => scrollTo(0, y));
-}, 60000);
+}, 30000);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 pintar();
 if (S.cfg.clientId) { if (S.data) pintar(); sincronizar(); }
