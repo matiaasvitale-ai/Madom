@@ -408,6 +408,22 @@ async function ubicarArchivos(eleccion) {
   return true;
 }
 
+/* Drive puede cambiarle el identificador a un archivo cuando la PC lo guarda: se vuelven a buscar por nombre
+   (el más reciente que no esté en la papelera) para no leer ni escribir en uno viejo. */
+async function refrescarIds() {
+  if (!S.cfg.folderId) return;
+  const nombres = {xlsx: S.cfg.excel, ventas: "ventas_madom.json", compras: "compras_madom.json", stock: "stock_madom.json", cats: "categorias_madom.json", costos: "costos_madom.json"};
+  const cond = Object.values(nombres).filter(Boolean).map(n => `name='${n.replace(/'/g, "\\'")}'`).join(" or ");
+  const arch = await listar(`'${S.cfg.folderId}' in parents and trashed=false and (${cond})`);
+  for (const [clave, nombre] of Object.entries(nombres)) {
+    if (!nombre) continue;
+    const mejor = arch.filter(a => a.name === nombre).sort((a, b) => (b.modifiedTime || "").localeCompare(a.modifiedTime || ""))[0];
+    if (mejor) S.cfg.ids[clave] = mejor.id;
+    else if (clave !== "xlsx") S.cfg.ids[clave] = null;
+  }
+  guardarCfg();
+}
+
 /* ---------- carga y sincronización ---------- */
 const VACIO = {ventas: {ventas: [], sig: 1}, compras: {proveedores: {}, facturas: [], sig_prov: 1, sig_fac: 1, vinculos: {}, precios_fecha: {}}, stock: {minimos: {}, movs: [], sig: 1}};
 async function sincronizar(manual) {
@@ -415,6 +431,7 @@ async function sincronizar(manual) {
   try {
     if (!S.cfg.clientId) return;
     if (!S.cfg.ids.xlsx) { const ok = await ubicarArchivos(); if (!ok) return; }
+    try { await refrescarIds(); } catch (e) { if (e.message === "SESION") throw e; }
     let meta;
     try { meta = await (await api(`${API}/files/${S.cfg.ids.xlsx}?fields=modifiedTime&supportsAllDrives=true`)).json(); }
     catch (e) { if (e.status === 404) { S.cfg.ids = {}; guardarCfg(); const ok = await ubicarArchivos(); if (!ok) return; meta = await (await api(`${API}/files/${S.cfg.ids.xlsx}?fields=modifiedTime&supportsAllDrives=true`)).json(); } else throw e; }
@@ -455,6 +472,7 @@ async function respaldoAntes(clave, contenido) {
 /* Lee lo último de Drive, aplica el cambio y guarda (así no se pisa lo que cargó otro dispositivo). */
 async function mutar(clave, vacio, fn) {
   if (S.offline || !navigator.onLine) throw new Error("Necesitas conexión a internet para guardar.");
+  try { await refrescarIds(); } catch (e) { if (e.message === "SESION") throw e; }
   const base = await leerJSON(S.cfg.ids[clave], vacio);
   await respaldoAntes(clave, JSON.parse(JSON.stringify(base)));
   const res = fn(base);
