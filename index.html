@@ -1102,18 +1102,34 @@ async function rutaDelExcel() {
   for (let i = 0; p && i < 6; i++) { const c = await (await api(`${API}/files/${p}?fields=name,parents&supportsAllDrives=true`)).json(); partes.unshift(c.name); p = (c.parents || [])[0]; }
   return [...partes, f.name].join(" › ");
 }
+/* Muestra qué ve el celular en tu carpeta de Drive, para comparar con lo que muestra la app de la PC. */
+async function diagnostico() {
+  const e = $("#diag"); e.textContent = "Consultando Drive…";
+  try {
+    await refrescarIds();
+    const todos = await listar(`'${S.cfg.folderId}' in parents`, "files(id,name,modifiedTime,trashed,size)");
+    const fmt = t => t ? new Date(t).toLocaleString("es-AR") : "—";
+    const usados = Object.values(S.cfg.ids).filter(Boolean);
+    const filas = todos.filter(f => /madom|\.xlsx?$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name) || (b.modifiedTime || "").localeCompare(a.modifiedTime || ""))
+      .map(f => `${usados.includes(f.id) ? "▶ " : "• "}${esc(f.name)}${f.trashed ? " (PAPELERA)" : ""}<br>&nbsp;&nbsp;cambió ${esc(fmt(f.modifiedTime))} · ${f.size ? Math.round(f.size / 1024) + " KB" : "—"}`);
+    const d = S.data || {};
+    e.innerHTML = `<b>Carpeta:</b> ${esc(S.cfg.folderId || "?")}<br><b>En el celular ahora:</b> ${(d.ventas && d.ventas.ventas || []).length} ventas · ${(d.compras && d.compras.facturas || []).length} facturas<br><b>Leído de Drive:</b> ${esc(fmt(d.cuando))}<br><br>▶ = el archivo que usa el celular<br>${filas.join("<br>") || "No encontré archivos."}`;
+  } catch (x) { e.textContent = "No se pudo consultar: " + (x.message || x); }
+}
 function abrirAjustes() {
   abrirSheet(`<h2>Ajustes</h2><div class="card"><div class="t2">Excel</div><div class="t1">${esc(S.cfg.excel)}</div>
   <div class="t2" style="margin-top:6px">Dónde está en tu Drive (el que lee esta app)</div><div class="t1" style="font-size:13px;overflow-wrap:anywhere" id="rutaDrv">Buscando…</div>
   <div class="t2" style="margin-top:6px">Excel en Drive: última vez que cambió</div><div class="t1" style="font-size:13px">${S.data && S.data.xlsxMod ? esc(new Date(S.data.xlsxMod).toLocaleString("es-AR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})) : "—"}</div>
   <div class="t2" style="margin-top:6px">Pantalla</div><div class="t1" style="font-size:13px">${innerWidth}×${innerHeight} · ${document.documentElement.classList.contains("lado") ? "horizontal (menú a la izquierda)" : innerWidth > innerHeight ? "horizontal" : "vertical"}</div>
-  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">23 · qué comprar y márgenes (03/12)</div>
+  <div class="t2" style="margin-top:6px">Versión de la app</div><div class="t1" style="font-size:13px">24 · sincronización con Drive (21/12)</div>
   <div class="t2" style="margin-top:6px">Client ID cargado</div><div class="t1" style="font-size:13px">${esc(verId(S.cfg.clientId))}</div>
   <div class="t2" style="margin-top:6px">Última actualización de datos</div><div class="t1">${S.data ? new Date(S.data.cuando).toLocaleString("es-AR") : "—"}</div></div>
   <label>Client ID de Google</label><input id="acid" value="${esc(S.cfg.clientId)}" autocapitalize="off"><label>Nombre del Excel</label><input id="aex" value="${esc(S.cfg.excel)}" autocapitalize="off">
-  <div style="height:12px"></div><button class="b full" id="ag">Guardar y volver a buscar mis archivos</button><div style="height:8px"></div>
+  <div style="height:12px"></div><button class="b sec full" id="adx">Diagnóstico de sincronización</button><div id="diag" class="t2" style="margin-top:8px;overflow-wrap:anywhere"></div>
+  <div style="height:8px"></div><button class="b full" id="ag">Guardar y volver a buscar mis archivos</button><div style="height:8px"></div>
   <button class="b sec full" id="as">Cerrar sesión</button><div style="height:8px"></div><button class="b sec full" onclick="cerrarSheet()">Cerrar</button>`);
   rutaDelExcel().then(t => { const e = $("#rutaDrv"); if (e) e.textContent = t; }).catch(() => { const e = $("#rutaDrv"); if (e) e.textContent = "No se pudo consultar (sin conexión o sesión vencida)"; });
+  $("#adx").onclick = diagnostico;
   $("#ag").onclick = () => { const id = limpiarId($("#acid").value); if (!id) return toast("Eso no parece un ID de cliente. Tiene que terminar en .apps.googleusercontent.com"); S.cfg.clientId = id; S.cfg.excel = $("#aex").value.trim() || "recetas.xlsx"; S.cfg.ids = {}; guardarCfg(); S.data = null; localStorage.removeItem("madom_cache"); cerrarSheet(); sincronizar(true); };
   $("#as").onclick = () => { S.token = null; localStorage.removeItem("madom_tok"); try { google.accounts.oauth2.revoke && S.token; } catch {} S.error = "SESION"; cerrarSheet(); pintar(); };
 }
